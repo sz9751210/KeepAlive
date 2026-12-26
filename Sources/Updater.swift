@@ -10,7 +10,7 @@ final class Updater {
     private let releaseURL: URL
 
     init(currentVersion: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
-         releaseURL: URL = URL(string: "https://api.github.com/repos/sz9751210/KeepAlive/releases/latest")!) {
+         releaseURL: URL = URL(string: "https://github.com/sz9751210/KeepAlive/releases/latest")!) {
         self.currentVersion = currentVersion
         self.releaseURL = releaseURL
     }
@@ -19,15 +19,24 @@ final class Updater {
         version.compare(current, options: .numeric) == .orderedDescending
     }
 
+    /// The latest release page redirects to /releases/tag/<tag>. Reading the tag from there
+    /// avoids the GitHub API, whose anonymous quota is shared by everyone behind one IP address.
+    static func version(from response: URLResponse?) -> String? {
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 { return nil }
+        guard let url = response?.url, url.deletingLastPathComponent().path.hasSuffix("/releases/tag") else { return nil }
+        let tag = url.lastPathComponent
+        let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+        return version.first?.isNumber == true ? version : nil
+    }
+
     /// Calls back on the main queue.
     func check(completion: @escaping (CheckResult) -> Void) {
-        struct Release: Decodable { let tag_name: String }
-        let request = URLRequest(url: releaseURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        URLSession.shared.dataTask(with: request) { data, _, _ in
-            let release = data.flatMap { try? JSONDecoder().decode(Release.self, from: $0) }
+        var request = URLRequest(url: releaseURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.httpMethod = "HEAD"
+        URLSession.shared.dataTask(with: request) { _, response, _ in
+            let latest = Self.version(from: response)
             DispatchQueue.main.async {
-                guard let tag = release?.tag_name else { completion(.failed); return }
-                let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+                guard let version = latest else { completion(.failed); return }
                 let newer = Self.isNewer(version, than: self.currentVersion)
                 self.availableVersion = newer ? version : nil
                 completion(newer ? .available : .upToDate)
