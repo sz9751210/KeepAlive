@@ -46,3 +46,7 @@ Sources/      App 程式碼
 Resources/    Info.plist
 Tests/        測試程式，不需要 Xcode
 ```
+
+## 授權
+
+KeepAlive 以 MIT 授權開源，詳見 [LICENSE](LICENSE)。

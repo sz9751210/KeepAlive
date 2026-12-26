@@ -46,3 +46,7 @@ Sources/      App code
 Resources/    Info.plist
 Tests/        Test driver, no Xcode needed
 ```
+
+## License
+
+KeepAlive is open source under the MIT License; see [LICENSE](LICENSE).
