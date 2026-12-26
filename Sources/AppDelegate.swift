@@ -18,6 +18,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let commandMenu = NSMenu()
     var toggleItem: NSMenuItem!
     var displayItem: NSMenuItem!
+    var updateItem: NSMenuItem!
+    var updater = Updater()
+    private var updateTimer: Timer?
 
     var keepDisplayOn: Bool {
         get { UserDefaults.standard.bool(forKey: "keepDisplayOn") }
@@ -45,10 +48,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         displayItem = add("螢幕也保持開啟", #selector(toggleDisplay), to: menu)
         menu.addItem(.separator())
+        updateItem = add("", #selector(update), to: menu)
         add("結束 KeepAlive", #selector(quit), to: menu)
 
         statusItem.menu = menu
         refresh()
+
+        checkForUpdate()
+        let timer = Timer(timeInterval: 24 * 60 * 60, repeats: true) { [weak self] _ in self?.checkForUpdate() }
+        RunLoop.main.add(timer, forMode: .common)
+        updateTimer = timer
     }
 
     func applicationWillTerminate(_ notification: Notification) { blocker.disable() }
@@ -96,7 +105,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refresh()
     }
 
+    @objc private func update() {
+        if updater.availableVersion == nil { checkForUpdate(reportResult: true) } else { installUpdate() }
+    }
+
     @objc private func quit() { NSApp.terminate(nil) }
+
+    // MARK: Updates
+
+    private func checkForUpdate(reportResult: Bool = false) {
+        updater.check { [weak self] result in
+            guard let self = self else { return }
+            self.refresh()
+            guard reportResult else { return }
+            switch result {
+            case .available: self.installUpdate(confirm: true)
+            case .upToDate: self.showAlert("已是最新版本", "目前版本是 \(self.updater.currentVersion)。")
+            case .failed: self.showAlert("無法檢查更新", "請檢查網路連線後再試一次。")
+            }
+        }
+    }
+
+    private func installUpdate(confirm: Bool = false) {
+        guard let version = updater.availableVersion, !updater.isInstalling else { return }
+        if confirm || isOn {
+            let detail = isOn ? "更新會重新啟動 KeepAlive，目前的防睡眠會中斷，需要重新開啟。" : "KeepAlive 會重新啟動。"
+            guard showAlert("更新到 \(version)？", detail, buttons: ["更新", "稍後"]) == .alertFirstButtonReturn else { return }
+        }
+        updater.install { [weak self] reason in
+            self?.refresh()
+            self?.showAlert("更新失敗", reason)
+        }
+        refresh()
+    }
 
     // MARK: State
 
@@ -126,11 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func fail() {
         stop()
-        let alert = NSAlert()
-        alert.messageText = "無法開啟防睡眠"
-        alert.informativeText = "macOS 拒絕了這次要求，請再試一次。"
-        NSApp.activate(ignoringOtherApps: true)
-        alert.runModal()
+        showAlert("無法開啟防睡眠", "macOS 拒絕了這次要求，請再試一次。")
     }
 
     func refresh() {
@@ -144,6 +181,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         toggleItem.title = isOn ? "關閉防睡眠" : "開啟防睡眠"
         displayItem.state = keepDisplayOn ? .on : .off
+        updateItem.isEnabled = !updater.isInstalling
+        if updater.isInstalling {
+            updateItem.title = "更新中…"
+        } else if let version = updater.availableVersion {
+            updateItem.title = "更新到 \(version)"
+        } else {
+            updateItem.title = "檢查更新（目前 \(updater.currentVersion)）"
+        }
         let label = isOn ? "KeepAlive：防睡眠中" : "KeepAlive：正常睡眠"
         statusItem.button?.image = NSImage(systemSymbolName: isOn ? "cup.and.saucer.fill" : "cup.and.saucer",
                                            accessibilityDescription: label)
@@ -151,6 +196,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     // MARK: Helpers
+
+    @discardableResult
+    private func showAlert(_ title: String, _ detail: String, buttons: [String] = []) -> NSApplication.ModalResponse {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        buttons.forEach { alert.addButton(withTitle: $0) }
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal()
+    }
 
     private func shorten(_ s: String) -> String { s.count > 45 ? s.prefix(44) + "…" : s }
 

@@ -20,8 +20,9 @@ func heldAssertions() -> String {
         .sorted().joined(separator: "+")
 }
 
-func check(_ name: String, _ expected: String) {
-    let actual = heldAssertions()
+func check(_ name: String, _ expected: String) { compare(name, heldAssertions(), expected) }
+
+func compare(_ name: String, _ actual: String, _ expected: String) {
     if actual != expected { failures += 1 }
     print(actual == expected ? "PASS" : "FAIL", name, "expected [\(expected)] got [\(actual)]")
 }
@@ -29,7 +30,21 @@ func check(_ name: String, _ expected: String) {
 func press(_ item: NSMenuItem) { item.menu!.performActionForItem(at: item.menu!.index(of: item)) }
 func wait(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
+/// An updater that reads a local file instead of GitHub.
+func fakeUpdater(current: String, latest: String) -> Updater {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("keepalive-\(latest).json")
+    try! Data("{\"tag_name\":\"\(latest)\"}".utf8).write(to: file)
+    return Updater(currentVersion: current, releaseURL: file)
+}
+
 func runTests(_ delegate: AppDelegate) {
+    compare("offers newer release", delegate.updateItem.title, "更新到 1.10.0")
+    let current = fakeUpdater(current: "1.10.0", latest: "v1.9.0")
+    var result: Updater.CheckResult?
+    current.check { result = $0 }
+    wait(0.5)
+    compare("ignores older release", "\(result!)", "upToDate")
+
     delegate.keepDisplayOn = false
     delegate.refresh()
     check("starts off", "")
@@ -65,6 +80,7 @@ func runTests(_ delegate: AppDelegate) {
 
 let app = NSApplication.shared
 let delegate = AppDelegate()
+delegate.updater = fakeUpdater(current: "1.9.0", latest: "v1.10.0")
 app.delegate = delegate
 app.setActivationPolicy(.accessory)
 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { RunLoop.main.perform { runTests(delegate) } }
