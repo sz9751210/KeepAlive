@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     enum Mode {
@@ -18,9 +19,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let commandMenu = NSMenu()
     var toggleItem: NSMenuItem!
     var displayItem: NSMenuItem!
+    var loginItem: NSMenuItem!
     var updateItem: NSMenuItem!
     var updater = Updater()
     private var updateTimer: Timer?
+    var notifier = Notifier()
+    var readBattery: () -> Battery? = Battery.read
+    private var batteryMonitor: BatteryMonitor?
 
     var keepDisplayOn: Bool {
         get { UserDefaults.standard.bool(forKey: "keepDisplayOn") }
@@ -47,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
         displayItem = add("螢幕也保持開啟", #selector(toggleDisplay), to: menu)
+        loginItem = add("登入時自動啟動", #selector(toggleLogin), to: menu)
         menu.addItem(.separator())
         updateItem = add("", #selector(update), to: menu)
         add("結束 KeepAlive", #selector(quit), to: menu)
@@ -54,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
         refresh()
 
+        batteryMonitor = BatteryMonitor { [weak self] in self?.batteryChanged() }
         checkForUpdate()
         let timer = Timer(timeInterval: 24 * 60 * 60, repeats: true) { [weak self] _ in self?.checkForUpdate() }
         RunLoop.main.add(timer, forMode: .common)
@@ -92,16 +99,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         start(.process(pid, item.representedObject as? String ?? "PID \(pid)"))
         guard isOn else { return }
         let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
-        source.setEventHandler { [weak self] in self?.stop() }
+        source.setEventHandler { [weak self] in self?.finish() }
         source.resume()
         watcher = source
         // The command may have finished while the menu was open.
-        if kill(pid, 0) != 0 { stop() }
+        if kill(pid, 0) != 0 { finish() }
     }
 
     @objc private func toggleDisplay() {
         keepDisplayOn.toggle()
         if isOn && !blocker.enable(keepDisplayOn: keepDisplayOn) { fail() }
+        refresh()
+    }
+
+    @objc private func toggleLogin() {
+        let service = SMAppService.mainApp
+        do {
+            if service.status == .enabled { try service.unregister() } else { try service.register() }
+        } catch where service.status != .requiresApproval {
+            showAlert("無法變更自動啟動", error.localizedDescription)
+        } catch {}
+        // The user turned it off in System Settings, so only they can turn it back on there.
+        if service.status == .requiresApproval {
+            showAlert("需要你的允許", "請在「系統設定 > 一般 > 登入項目」中開啟 KeepAlive。")
+            SMAppService.openSystemSettingsLoginItems()
+        }
         refresh()
     }
 
@@ -143,8 +165,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func start(_ newMode: Mode) {
         stop()
+        if let battery = readBattery(), battery.isLow {
+            showAlert("電量不足", "電量剩 \(battery.level)%，請先接上電源再開啟防睡眠。")
+            return
+        }
         guard blocker.enable(keepDisplayOn: keepDisplayOn) else { fail(); return }
         mode = newMode
+        notifier.requestPermission()
         if case .until = newMode {
             let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
             RunLoop.main.add(t, forMode: .common) // keeps counting while the menu is open
@@ -161,8 +188,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refresh()
     }
 
+    /// Ends a session that ran its course, as opposed to one the user turned off.
+    private func finish() {
+        switch mode {
+        case .until: notifier.send("時間到", "已恢復正常睡眠。")
+        case .process(_, let command): notifier.send("指令已結束", "\(shorten(command))\n已恢復正常睡眠。")
+        case .off, .indefinite: break
+        }
+        stop()
+    }
+
+    func batteryChanged() {
+        guard isOn, let battery = readBattery(), battery.isLow else { return }
+        stop()
+        notifier.send("電量不足，已關閉防睡眠", "電量剩 \(battery.level)%，接上電源後可重新開啟。")
+    }
+
     private func tick() {
-        if case .until(let end) = mode, end <= Date() { stop() } else { refresh() }
+        if case .until(let end) = mode, end <= Date() { finish() } else { refresh() }
     }
 
     private func fail() {
@@ -181,6 +224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         toggleItem.title = isOn ? "關閉防睡眠" : "開啟防睡眠"
         displayItem.state = keepDisplayOn ? .on : .off
+        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         updateItem.isEnabled = !updater.isInstalling
         if updater.isInstalling {
             updateItem.title = "更新中…"
